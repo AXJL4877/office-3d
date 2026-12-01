@@ -1,0 +1,43 @@
+name: 同步模型到线上网页
+
+on:
+  push:
+    branches: [main]
+    paths: [office.glb]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-live
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+
+      - uses: actions/checkout@v4
+        with:
+          repository: AXJL4877/yifu-office-3d
+          ssh-key: ${{ secrets.LIVE_DEPLOY_KEY }}
+          path: live
+
+      - name: 复制模型并生成 base64
+        run: |
+          cp src/office.glb live/office.glb
+          base64 -w0 src/office.glb > live/office-glb.txt
+
+      - name: 提交到线上仓库
+        working-directory: live
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add office.glb office-glb.txt
+          if git diff --cached --quiet; then
+            echo "模型没有变化"
+            exit 0
+          fi
+          git commit -m "同步模型：office-3d@${GITHUB_SHA::7}（${{ github.actor }}）"
+          git push
