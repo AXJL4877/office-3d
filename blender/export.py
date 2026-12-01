@@ -1,7 +1,7 @@
 # 把当前 Blender 场景导出给网页用：office.glb + office_glb.js（网页双击即可打开，不需要本地服务器）
 import bpy, base64, os
 
-WEB = os.path.expanduser('~/Desktop/办公区3D')
+WEB = os.path.dirname(os.path.dirname(os.path.abspath(bpy.data.filepath)))
 glb = os.path.join(WEB, 'office.glb')
 bpy.ops.export_scene.gltf(filepath=glb, export_format='GLB', export_apply=True, export_lights=False, export_cameras=False)
 with open(glb, 'rb') as f:
