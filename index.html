@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>办公区 3D</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#e9ecef;color:#212529}
+  .card{position:fixed;background:rgba(255,255,255,.95);border-radius:10px;box-shadow:0 2px 12px rgba(0,0,0,.1);font-size:13px;line-height:1.7}
+  #hud{left:16px;top:16px;padding:12px 16px;width:250px}
+  #hud h1{font-size:15px;margin:0 0 4px}
+  #hud .hint{color:#868e96;font-size:12px}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}
+  .tag{background:rgba(255,255,255,.95);border-radius:6px;padding:2px 7px 3px;font-size:12px;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.18);cursor:pointer;pointer-events:auto;user-select:none}
+  .tag .st{color:#868e96}
+  .bar{height:3px;background:#dee2e6;border-radius:2px;margin-top:2px;overflow:hidden}
+  .bar i{display:block;height:100%;background:#2f9e44;width:0}
+  .zone{color:#868e96;font-size:12px;font-weight:600;letter-spacing:2px;pointer-events:none;text-shadow:0 0 3px #fff}
+  #menu{display:none;padding:4px;z-index:10}
+  #menu button{display:block;width:100%;border:0;background:none;text-align:left;padding:6px 14px;border-radius:5px;cursor:pointer;font:inherit;white-space:nowrap}
+  #menu button:hover{background:#f1f3f5}
+  #panel{right:16px;top:16px;width:250px;padding:14px 16px;display:none}
+  #panel .x{float:right;cursor:pointer;color:#adb5bd;font-size:18px;line-height:1}
+  #panel .bar{height:8px;border-radius:4px;margin:6px 0 2px}
+  #panel .btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+  #panel .btns button{border:1px solid #dee2e6;background:#fff;border-radius:6px;padding:3px 10px;cursor:pointer;font:inherit}
+  #panel .btns button.on{color:#fff;border-color:transparent}
+  #panel small{display:block;color:#adb5bd;margin-top:10px}
+</style>
+</head>
+<body>
+<div id="hud" class="card">
+  <h1>办公区 3D</h1>
+  <div id="legend"></div>
+  <label><input type="checkbox" id="demo" checked> 演示模式（随机变状态）</label>
+  <div class="hint">拖动旋转 · 滚轮缩放 · 右键平移<br>点墙/玻璃：放视频 / 看板 / 画框<br>点人或名牌：看工作进度 · 按 N 看可走区域</div>
+</div>
+<div id="menu" class="card"></div>
+<div id="panel" class="card"></div>
+<input type="file" id="file" accept="video/*" hidden>
+
+<script src="office_glb.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// ================= 员工数据（以后换成公司系统的数据） =================
+const STATUS = { '工作中': '#2f9e44', '开会': '#1c7ed6', '休息': '#f08c00', '离开': '#adb5bd' };
+const TASKS = ['官网首页改版', 'Q4 销售报表', '新员工培训资料', '客户方案 PPT', 'App 登录页', '合同审核', '服务器迁移', '活动海报', '年会策划', '供应商对账', '招聘 JD 更新', '季度复盘'];
+const NAMES = ['小王', '小李', '小陈', '小刘', '小周', '小吴', '小赵', '小孙', '小郑', '小钱', '小冯', '小何', '小高', '小林'];
+const START = ['工作中', '工作中', '开会', '工作中', '休息', '工作中', '开会', '离开', '工作中', '工作中', '开会', '工作中', '休息', '工作中'];
+const people = NAMES.map((name, i) => ({ name, i, task: TASKS[i % TASKS.length], progress: (i * 37) % 90 + 5, status: START[i], route: [] }));
+
+// ================= 渲染基础 =================
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#e9ecef');
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 300);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const labels = new CSS2DRenderer();
+labels.setSize(innerWidth, innerHeight);
+labels.domElement.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+document.body.appendChild(labels.domElement);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.maxPolarAngle = Math.PI * 0.46;
+controls.enableDamping = true;
+scene.add(new THREE.HemisphereLight('#ffffff', '#b8ae9c', 1.8));
+const sun = new THREE.DirectionalLight('#ffffff', 1.8);
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03;
+scene.add(sun, sun.target);
+
+const mats = {};
+const mat = c => mats[c] ??= new THREE.MeshStandardMaterial({ color: c, roughness: 0.85 });
+function box(w, h, d, c, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c));
+  m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; return m;
+}
+
+// ================= 读 Blender 导出的模型 =================
+const OBSTACLE = ['Wall_', 'Glass_', 'Desk_', 'Table_', 'Sofa_', 'Plant_', 'Counter_'];
+let floor, C = new THREE.Vector3(), R = 10, walls = [], glass = [], entrance;
+const seats = { work: [], meet: [], rest: [] };
+const q = new THREE.Quaternion();
+function spot(o) {
+  const p = o.getWorldPosition(new THREE.Vector3());
+  const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(o.getWorldQuaternion(q)).setY(0).normalize();
+  return { name: o.name, x: p.x, y: p.y, z: p.z, dir, face: Math.atan2(dir.x, dir.z), sit: !o.name.includes('stand') };
+}
+function localBox(o) {     // 物体自身坐标系下的包围盒（旋转的桌子/弧形玻璃也准）
+  const inv = o.matrixWorld.clone().invert(), b = new THREE.Box3(), m4 = new THREE.Matrix4();
+  o.traverse(m => {
+    if (!m.isMesh) return;
+    m.geometry.computeBoundingBox();
+    b.union(m.geometry.boundingBox.clone().applyMatrix4(m4.multiplyMatrices(inv, m.matrixWorld)));
+  });
+  return b;
+}
+
+const buf = Uint8Array.from(atob(window.OFFICE_GLB), c => c.charCodeAt(0)).buffer;
+new GLTFLoader().parse(buf, '', g => init(g.scene), e => alert('模型加载失败：' + e.message));
+
+function init(root) {
+  scene.add(root); root.updateMatrixWorld(true);
+  const nodes = root.children.slice();
+  const pre = p => nodes.filter(o => o.name.startsWith(p)).sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+  floor = nodes.find(o => o.name === 'Floor');
+
+  for (const o of nodes) o.traverse(m => {
+    if (!m.isMesh) return;
+    m.receiveShadow = true;
+    m.castShadow = !/^(Floor|Rug_|Glass_)/.test(o.name);
+    for (const mt of [m.material].flat()) if (mt.name === 'Glass') Object.assign(mt, { transparent: true, opacity: 0.22, depthWrite: false });
+  });
+  walls = pre('Wall_');
+  for (const w of walls) {
+    w.userData = { kind: 'wall', faded: false, center: new THREE.Box3().setFromObject(w).getCenter(new THREE.Vector3()) };
+    w.traverse(m => { if (m.isMesh) { m.material = m.material.clone(); m.material.transparent = true; } });
+  }
+  glass = pre('Glass_');
+  for (const g of glass) g.userData = { kind: 'wall', faded: false };
+
+  // 视角、灯光、地面
+  const fb = new THREE.Box3().setFromObject(floor);
+  fb.getCenter(C); R = fb.getSize(new THREE.Vector3()).length() / 2;
+  controls.target.copy(C); controls.minDistance = 3; controls.maxDistance = R * 4;
+  camera.position.set(C.x - R * 0.3, R * 1.55, C.z + R * 1.35);
+  sun.position.set(C.x + R * 0.5, R * 1.4, C.z + R * 0.4); sun.target.position.copy(C);
+  Object.assign(sun.shadow.camera, { left: -R, right: R, top: R, bottom: -R, near: 0.5, far: R * 4 });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(R * 10, R * 10), mat('#d5d9de'));
+  ground.rotation.x = -Math.PI / 2; ground.position.set(C.x, -0.02, C.z); ground.receiveShadow = true; scene.add(ground);
+
+  // 点位
+  seats.work = pre('Seat_work_').map(spot);
+  seats.meet = pre('Seat_meet').map(spot);
+  seats.rest = pre('Seat_rest_').map(spot);
+  entrance = spot(nodes.find(o => o.name === 'Spot_entrance'));
+  for (const o of pre('Label_')) {
+    const el = document.createElement('div'); el.className = 'zone'; el.textContent = o.name.slice(6);
+    const l = new CSS2DObject(el); l.position.copy(o.getWorldPosition(new THREE.Vector3())).setY(0.05); scene.add(l);
+  }
+  for (const o of pre('Screen_')) {
+    const s = spot(o), pos = new THREE.Vector3(s.x, s.y, s.z);
+    const wall = [...walls, ...glass].find(w => new THREE.Box3().setFromObject(w).expandByScalar(0.3).containsPoint(pos)) || null;
+    placeAt('board', wall, pos, s.dir);
+  }
+
+  buildNav(nodes.filter(o => OBSTACLE.some(p => o.name.startsWith(p))));
+  for (const p of people) makePerson(p);
+  renderer.setAnimationLoop(loop);
+}
+
+// ================= 寻路：按模型自动生成可走网格 + A* =================
+const CELL = 0.2, MARGIN = 0.25;
+let NX, NZ, X0, Z0, free, navDots;
+function buildNav(obstacles) {
+  const b = new THREE.Box3().setFromObject(floor);
+  X0 = b.min.x; Z0 = b.min.z;
+  NX = Math.ceil((b.max.x - X0) / CELL); NZ = Math.ceil((b.max.z - Z0) / CELL);
+  free = new Uint8Array(NX * NZ);
+  const obs = obstacles.map(o => ({ inv: o.matrixWorld.clone().invert(), box: localBox(o), m: MARGIN / o.getWorldScale(new THREE.Vector3()).x }));
+  const rc = new THREE.Raycaster(), down = new THREE.Vector3(0, -1, 0), p = new THREE.Vector3(), dots = [];
+  for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
+    const x = X0 + (i + 0.5) * CELL, z = Z0 + (j + 0.5) * CELL;
+    rc.set(p.set(x, 10, z), down);
+    if (!rc.intersectObject(floor, true).length) continue;
+    let ok = true;
+    for (const o of obs) {
+      p.set(x, 0.5, z).applyMatrix4(o.inv);
+      if (p.x > o.box.min.x - o.m && p.x < o.box.max.x + o.m && p.z > o.box.min.z - o.m && p.z < o.box.max.z + o.m) { ok = false; break; }
+    }
+    if (ok) { free[j * NX + i] = 1; dots.push(x, 0.03, z); }
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(dots, 3));
+  navDots = new THREE.Points(g, new THREE.PointsMaterial({ color: '#40c057', size: 0.08 }));
+  navDots.visible = location.hash === '#nav'; scene.add(navDots);
+}
+const cellOf = (x, z) => [Math.floor((x - X0) / CELL), Math.floor((z - Z0) / CELL)];
+const isFree = (i, j) => i >= 0 && j >= 0 && i < NX && j < NZ && free[j * NX + i] === 1;
+function nearestFree(x, z) {
+  const [ci, cj] = cellOf(x, z);
+  if (isFree(ci, cj)) return [ci, cj];
+  for (let r = 1; r < 30; r++) {
+    let best = null, bd = Infinity;
+    for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+      if (Math.max(Math.abs(di), Math.abs(dj)) !== r || !isFree(ci + di, cj + dj)) continue;
+      const d = di * di + dj * dj; if (d < bd) { bd = d; best = [ci + di, cj + dj]; }
+    }
+    if (best) return best;
+  }
+  return null;
+}
+function los(a, b) {
+  const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / (CELL * 0.4));
+  for (let k = 0; k <= n; k++) if (!isFree(...cellOf(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n))) return false;
+  return true;
+}
+const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+function findPath(from, to) {
+  const s = nearestFree(...from), g = nearestFree(to.x, to.z);
+  if (!s || !g) return [[to.x, to.z]];
+  const N = NX * NZ, gs = new Float32Array(N).fill(Infinity), came = new Int32Array(N).fill(-1), closed = new Uint8Array(N);
+  const si = s[1] * NX + s[0], gi = g[1] * NX + g[0];
+  const h = i => { const dx = Math.abs(i % NX - g[0]), dz = Math.abs(((i / NX) | 0) - g[1]); return Math.max(dx, dz) + 0.414 * Math.min(dx, dz); };
+  const heap = [[h(si), si]];
+  const push = (f, i) => { heap.push([f, i]); let k = heap.length - 1; while (k) { const p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; [heap[p], heap[k]] = [heap[k], heap[p]]; k = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let m = k; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === k) break; [heap[m], heap[k]] = [heap[k], heap[m]]; k = m; } } return top[1]; };
+  gs[si] = 0;
+  while (heap.length) {
+    const c = pop(); if (c === gi) break; if (closed[c]) continue; closed[c] = 1;
+    const ci = c % NX, cj = (c / NX) | 0;
+    for (const [di, dj] of DIRS) {
+      const ni = ci + di, nj = cj + dj;
+      if (!isFree(ni, nj) || (di && dj && (!isFree(ci + di, cj) || !isFree(ci, cj + dj)))) continue;
+      const n = nj * NX + ni, ng = gs[c] + (di && dj ? 1.414 : 1);
+      if (ng < gs[n]) { gs[n] = ng; came[n] = c; push(ng + h(n), n); }
+    }
+  }
+  if (gi !== si && came[gi] < 0) return [[to.x, to.z]];
+  const pts = [];
+  for (let c = gi; c !== -1; c = came[c]) pts.push([X0 + (c % NX + 0.5) * CELL, Z0 + (((c / NX) | 0) + 0.5) * CELL]);
+  pts.reverse();
+  const all = [from, ...pts], out = [];   // 拉直：能直线走到的点就跳过中间点
+  for (let i = 0; i < all.length - 1;) {
+    let j = all.length - 1; while (j > i + 1 && !los(all[i], all[j])) j--;
+    out.push(all[j]); i = j;
+  }
+  return [...out, [to.x, to.z]];
+}
+
+// ================= 员工：状态 → 去哪、做什么 =================
+const occ = { meet: new Set(), rest: new Set() };
+function makeLoc(s) {
+  if (s === '工作中') return { kind: 'desk' };
+  if (s === '离开') return { kind: 'away' };
+  const kind = s === '开会' ? 'meet' : 'rest', n = seats[kind].length;
+  let idx = [...Array(n).keys()].find(i => !occ[kind].has(i));
+  if (idx === undefined) idx = Math.floor(Math.random() * n);
+  occ[kind].add(idx); return { kind, idx };
+}
+const releaseLoc = l => occ[l.kind]?.delete(l.idx);
+const target = (p, l) => l.kind === 'desk' ? p.desk : l.kind === 'away' ? entrance : seats[l.kind][l.idx];
+
+const BODY = ['#4c6ef5', '#e64980', '#12b886', '#fab005', '#7950f2', '#fd7e14', '#15aabf', '#82c91e'];
+function makePerson(p) {
+  const g = new THREE.Group(), fig = new THREE.Group(), head = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.7, 4, 12), mat(BODY[p.i % BODY.length]));
+  body.position.y = 0.75; body.castShadow = true;
+  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 12), mat('#f1c9a5')); skull.castShadow = true;
+  head.add(skull, box(0.16, 0.035, 0.03, '#343a40', 0, 0.03, 0.135)); head.position.y = 1.47;
+  fig.add(body, head);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.38, 32), new THREE.MeshBasicMaterial({ color: '#fff' }));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.012;
+  const el = document.createElement('div'); el.className = 'tag';
+  el.innerHTML = `<span class="dot"></span><b>${p.name}</b> <span class="st"></span><div class="bar"><i></i></div>`;
+  el.addEventListener('click', () => openPanel(p));
+  const tag = new CSS2DObject(el); tag.position.y = 1.95; fig.add(tag);
+  g.add(fig, ring); g.userData = { kind: 'person', person: p };
+  Object.assign(p, { g, fig, head, ring, el, desk: seats.work[p.i % seats.work.length] });
+  p.loc = makeLoc(p.status);
+  const t = target(p, p.loc);
+  g.position.set(t.x, 0, t.z); g.rotation.y = t.face; p.sitting = t.sit && p.loc.kind !== 'away';
+  g.visible = p.loc.kind !== 'away';
+  scene.add(g); refreshTag(p);
+}
+function refreshTag(p) {
+  const c = STATUS[p.status];
+  p.el.querySelector('.dot').style.background = c;
+  p.el.querySelector('.st').textContent = p.status;
+  p.el.querySelector('.bar i').style.width = p.progress + '%';
+  p.ring.material.color.set(c);
+}
+function setStatus(p, s) {
+  if (p.status === s) return;
+  const old = p.loc, nl = makeLoc(s);
+  releaseLoc(old);
+  if (old.kind === 'away' && !p.g.visible) p.g.position.set(entrance.x, 0, entrance.z);
+  p.g.visible = true;
+  p.route = findPath([p.g.position.x, p.g.position.z], target(p, nl));
+  p.loc = nl; p.status = s; p.sitting = false;
+  refreshTag(p); if (panelP === p) renderPanel();
+}
+function turn(g, to, dt) {
+  const diff = ((to - g.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  g.rotation.y += diff * Math.min(1, dt * 10);
+}
+function updatePerson(p, dt, t) {
+  const g = p.g;
+  if (p.route.length) {
+    const [tx, tz] = p.route[0], dx = tx - g.position.x, dz = tz - g.position.z, dist = Math.hypot(dx, dz), step = 1.4 * dt;
+    if (dist <= step) {
+      g.position.x = tx; g.position.z = tz; p.route.shift();
+      if (!p.route.length) { p.sitting = target(p, p.loc).sit && p.loc.kind !== 'away'; if (p.loc.kind === 'away') g.visible = false; }
+    } else {
+      g.position.x += dx / dist * step; g.position.z += dz / dist * step;
+      turn(g, Math.atan2(dx, dz), dt);
+    }
+    p.fig.position.y = Math.abs(Math.sin(t * 9 + p.i)) * 0.06;
+    p.head.rotation.set(0, 0, 0);
+  } else {
+    turn(g, target(p, p.loc).face, dt);
+    const working = p.status === '工作中';
+    p.fig.position.y = p.sitting ? -0.3 + (working ? Math.sin(t * 16 + p.i) * 0.008 : 0) : Math.sin(t * 1.5 + p.i) * 0.01;
+    p.head.rotation.x = working ? 0.18 + Math.sin(t * 2 + p.i) * 0.06 : p.status === '休息' ? -0.1 : 0;
+    p.head.rotation.y = p.status === '开会' ? Math.sin(t * 0.7 + p.i * 2) * 0.4 : 0;
+    if (working && demo.checked) {
+      p.progress += dt * 2;
+      if (p.progress >= 100) { p.progress = 0; p.task = TASKS[(TASKS.indexOf(p.task) + 5) % TASKS.length]; }
+    }
+  }
+}
+
+// ================= 员工详情面板 =================
+const panel = document.getElementById('panel');
+let panelP = null;
+function openPanel(p) { panelP = p; panel.style.display = 'block'; renderPanel(); }
+function renderPanel() {
+  const p = panelP; if (!p) return;
+  panel.innerHTML = `<span class="x">×</span><b style="font-size:15px">${p.name}</b>
+    <div><span class="dot" style="background:${STATUS[p.status]}"></span>${p.status}${p.route.length ? '（走动中）' : ''}</div>
+    <div>当前任务：${p.task}</div>
+    <div class="bar"><i style="width:${p.progress}%"></i></div><div>进度 ${Math.round(p.progress)}%</div>
+    <div class="btns">${Object.keys(STATUS).map(s => `<button data-s="${s}" class="${s === p.status ? 'on' : ''}" style="${s === p.status ? 'background:' + STATUS[s] : ''}">${s}</button>`).join('')}</div>
+    <small>点按钮手动改状态；接入公司系统后，这里的数据自动同步</small>`;
+  panel.querySelector('.x').onclick = () => { panel.style.display = 'none'; panelP = null; };
+  panel.querySelectorAll('button').forEach(b => b.onclick = () => setStatus(p, b.dataset.s));
+}
+
+// ================= 墙上放东西 =================
+const items = [];
+const BW = 1024, BH = 576;
+function drawBoard(cv) {
+  const x = cv.getContext('2d'), font = n => `${n}px "PingFang SC","Microsoft YaHei",sans-serif`;
+  x.fillStyle = '#111827'; x.fillRect(0, 0, BW, BH);
+  x.fillStyle = '#fff'; x.font = 'bold ' + font(40); x.fillText('团队实时状态', 36, 64);
+  let cx = 400;
+  for (const [s, c] of Object.entries(STATUS)) {
+    x.fillStyle = c; x.beginPath(); x.arc(cx, 51, 10, 0, 7); x.fill();
+    x.fillStyle = '#d1d5db'; x.font = font(24); x.fillText(`${s} ${people.filter(p => p.status === s).length}`, cx + 18, 60); cx += 152;
+  }
+  const rh = Math.min(55, (BH - 110) / people.length), fs = Math.min(26, rh * 0.72);
+  people.forEach((p, i) => {
+    const y = 110 + rh * (i + 0.5);
+    x.font = font(fs);
+    x.fillStyle = '#fff'; x.fillText(p.name, 36, y + fs * 0.35);
+    x.fillStyle = STATUS[p.status]; x.fillText(p.status, 126, y + fs * 0.35);
+    x.fillStyle = '#9ca3af'; x.fillText(p.task, 240, y + fs * 0.35);
+    x.fillStyle = '#374151'; x.fillRect(560, y - 6, 340, 12);
+    x.fillStyle = '#22c55e'; x.fillRect(560, y - 6, 3.4 * p.progress, 12);
+    x.fillStyle = '#fff'; x.fillText(Math.round(p.progress) + '%', 918, y + fs * 0.35);
+  });
+}
+function artCanvas() {
+  const cv = Object.assign(document.createElement('canvas'), { width: 512, height: 400 }), x = cv.getContext('2d');
+  const gr = x.createLinearGradient(0, 0, 512, 400); gr.addColorStop(0, '#ffe8cc'); gr.addColorStop(1, '#d0ebff');
+  x.fillStyle = gr; x.fillRect(0, 0, 512, 400); x.globalAlpha = 0.8;
+  for (const [c, a, b, r] of [['#ff922b', 160, 170, 90], ['#4dabf7', 330, 230, 120], ['#69db7c', 250, 110, 50]]) { x.fillStyle = c; x.beginPath(); x.arc(a, b, r, 0, 7); x.fill(); }
+  return cv;
+}
+function placeAt(type, wall, point, normal, video) {
+  const [w, h] = type === 'frame' ? [0.9, 0.7] : [1.6, 0.9];
+  let tex, canvas;
+  if (type === 'video') tex = new THREE.VideoTexture(video);
+  else {
+    canvas = type === 'board' ? Object.assign(document.createElement('canvas'), { width: BW, height: BH }) : artCanvas();
+    if (type === 'board') drawBoard(canvas);
+    tex = new THREE.CanvasTexture(canvas);
+  }
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const g = new THREE.Group();
+  g.add(box(w + 0.08, h + 0.08, 0.04, type === 'frame' ? '#8d6e63' : '#212529'));
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+  screen.position.z = 0.021; g.add(screen);
+  const pos = point.clone();
+  pos.y = THREE.MathUtils.clamp(pos.y, h / 2 + 0.6, 3 - h / 2 - 0.15);
+  g.position.copy(pos).addScaledVector(normal, 0.04);
+  g.lookAt(g.position.clone().add(normal));
+  g.userData = { kind: 'item', type, wall, video, tex, canvas };
+  scene.add(g); items.push(g);
+}
+function removeItem(g) {
+  const { video, tex } = g.userData;
+  if (video) { video.pause(); URL.revokeObjectURL(video.src); }
+  tex.dispose(); scene.remove(g); items.splice(items.indexOf(g), 1);
+}
+
+// ================= 点击 =================
+const menu = document.getElementById('menu'), fileInput = document.getElementById('file');
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let down = null, pending = null;
+function showMenu(e, entries) {
+  menu.innerHTML = '';
+  for (const [label, fn] of entries) {
+    const b = document.createElement('button'); b.textContent = label;
+    b.onclick = () => { menu.style.display = 'none'; fn(); }; menu.appendChild(b);
+  }
+  menu.style.left = Math.min(e.clientX, innerWidth - 220) + 'px';
+  menu.style.top = Math.min(e.clientY, innerHeight - 160) + 'px';
+  menu.style.display = 'block';
+}
+renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; menu.style.display = 'none'; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!down || e.button !== 0 || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) { down = null; return; }
+  down = null;
+  ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const targets = [...walls.filter(w => !w.userData.faded), ...glass, ...items.filter(i => i.visible), ...people.filter(p => p.g.visible).map(p => p.g)];
+  const hit = ray.intersectObjects(targets, true)[0];
+  if (!hit) return;
+  let o = hit.object; while (o && !o.userData.kind) o = o.parent;
+  if (!o) return;
+  if (o.userData.kind === 'person') return openPanel(o.userData.person);
+  if (o.userData.kind === 'item') {
+    const v = o.userData.video, entries = [];
+    if (v) entries.push([v.muted ? '打开声音' : '关闭声音', () => { v.muted = !v.muted; }]);
+    entries.push(['删除', () => removeItem(o)]);
+    return showMenu(e, entries);
+  }
+  const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+  if (Math.abs(n.y) > 0.5) return;
+  n.y = 0; n.normalize();
+  pending = { wall: o, point: hit.point.clone(), normal: n };
+  showMenu(e, [
+    ['放视频（选本地文件）', () => fileInput.click()],
+    ['放看板（员工实时状态）', () => placeAt('board', pending.wall, pending.point, pending.normal)],
+    ['放画框', () => placeAt('frame', pending.wall, pending.point, pending.normal)],
+  ]);
+});
+fileInput.onchange = () => {
+  const f = fileInput.files[0]; if (!f || !pending) return;
+  const v = Object.assign(document.createElement('video'), { src: URL.createObjectURL(f), loop: true, muted: true, playsInline: true });
+  v.play(); placeAt('video', pending.wall, pending.point, pending.normal, v);
+  fileInput.value = '';
+};
+addEventListener('keydown', e => { if (e.key.toLowerCase() === 'n' && navDots) navDots.visible = !navDots.visible; });
+
+// ================= 演示模式 & 主循环 =================
+const demo = document.getElementById('demo');
+document.getElementById('legend').innerHTML = Object.entries(STATUS)
+  .map(([s, c]) => `<span style="margin-right:10px"><span class="dot" style="background:${c}"></span>${s}</span>`).join('');
+let demoT = 0, uiT = 0;
+const clock = new THREE.Clock();
+function loop() {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  controls.update();
+  // 靠镜头那一半的实墙变透明，免得挡住里面
+  const cd = new THREE.Vector2(camera.position.x - C.x, camera.position.z - C.z).normalize();
+  for (const w of walls) {
+    const c = w.userData.center, f = (c.x - C.x) * cd.x + (c.z - C.z) * cd.y > R * 0.25;
+    if (f !== w.userData.faded) {
+      w.userData.faded = f;
+      w.traverse(m => { if (m.isMesh) { m.material.opacity = f ? 0.12 : 1; m.material.depthWrite = !f; m.castShadow = !f; } });
+    }
+  }
+  for (const i of items) i.visible = !i.userData.wall?.userData.faded;
+  if (demo.checked && (demoT += dt) > 2.5) {
+    demoT = 0;
+    const idle = people.filter(p => !p.route.length), p = idle[Math.floor(Math.random() * idle.length)];
+    if (p) { const r = Math.random(); setStatus(p, r < 0.5 ? '工作中' : r < 0.7 ? '开会' : r < 0.9 ? '休息' : '离开'); }
+  }
+  for (const p of people) updatePerson(p, dt, t);
+  if ((uiT += dt) > 0.4) {
+    uiT = 0;
+    for (const p of people) p.el.querySelector('.bar i').style.width = p.progress + '%';
+    for (const i of items) if (i.userData.type === 'board') { drawBoard(i.userData.canvas); i.userData.tex.needsUpdate = true; }
+    if (panelP && !panel.matches(':hover')) renderPanel();
+  }
+  renderer.render(scene, camera);
+  labels.render(scene, camera);
+}
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); labels.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
